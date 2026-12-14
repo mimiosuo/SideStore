@@ -7,6 +7,7 @@
 //
 
 import Minimuxer
+import MinimuxerCommon
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -197,6 +198,29 @@ private struct PairingFileStep: View {
     @State private var isShowingFilePicker = false
     @State private var errorMessage: String? = nil
 
+    @State private var pendingPairingContent: String? = nil
+    @State private var isChoosingProtocol = false
+
+    private func finishImport(_ content: String, mode: PairingProtocol? = nil) {
+        do {
+            let manager = PairingFileManager.shared
+            let parsed = try manager.importPairingContent(content, preferred: mode)
+            manager.preferredProtocol = parsed.mode
+            manager.persistedActiveProtocol = parsed.mode
+            pendingPairingContent = nil
+            hasPairingFile = true
+            errorMessage = nil
+            onNext()
+        } catch PairingError.ambiguous(_) {
+            pendingPairingContent = content
+            errorMessage = nil
+            isChoosingProtocol = true
+        } catch {
+            pendingPairingContent = nil
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private let contentTypes: [UTType] = PairingFileManager.supportedContentTypes
 
     var body: some View {
@@ -308,16 +332,24 @@ private struct PairingFileStep: View {
             case let .success(urls):
                 guard let url = urls.first else { return }
                 do {
-                    try PairingFileManager.shared.importPairingFile(from: url)
-                    hasPairingFile = true
-                    errorMessage = nil
-                    onNext()
+                    finishImport(try PairingFileManager.shared.readPairingContent(from: url))
                 } catch {
                     errorMessage = error.localizedDescription
                 }
             case let .failure(error):
                 errorMessage = error.localizedDescription
             }
+        }
+        .confirmationDialog("Choose Pairing Protocol", isPresented: $isChoosingProtocol, titleVisibility: .visible) {
+            SwiftUI.Button("Remote Pairing (rppairing)") {
+                if let content = pendingPairingContent { finishImport(content, mode: .rppairing) }
+            }
+            SwiftUI.Button("Lockdown") {
+                if let content = pendingPairingContent { finishImport(content, mode: .lockdown) }
+            }
+            SwiftUI.Button("Cancel", role: .cancel) { pendingPairingContent = nil }
+        } message: {
+            Text("This file supports both protocols. Choose the protocol for your connection.")
         }
         #endif
     }

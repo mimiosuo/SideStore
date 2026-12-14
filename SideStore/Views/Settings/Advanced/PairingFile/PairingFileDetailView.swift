@@ -287,8 +287,8 @@ struct PairingFileDetailView: View {
         }
 
         do {
-            try PairingFileManager.shared.savePairingFile(contents: editedContent, preferred: mode)
-            rawContent = editedContent
+            let saved = try PairingFileManager.shared.savePairingFile(contents: editedContent, preferred: mode)
+            rawContent = saved.rawContent
             UserDefaults.standard.setPairingFileEditSuppressed(true, forHash: currentSHA256)
             isEditing = false
         } catch {
