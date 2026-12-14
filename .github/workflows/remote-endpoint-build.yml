@@ -37,7 +37,10 @@ jobs:
           scripts/test-pairing-import.sh
 
       - name: Install build tools
-        run: brew install ldid xcbeautify
+        run: brew install ldid xcbeautify just
+
+      - name: Build and verify pinned native idevice
+        run: Dependencies/minimuxer/scripts/build-patched-idevice.sh
 
       - name: Build SideStore using upstream packaging
         run: python3 scripts/ci/workflow.py build
