@@ -1,0 +1,73 @@
+name: SideStore remote endpoint regression and IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidestore-remote-endpoint-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact source and dependencies
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: '27.2'
+
+      - name: Verify pinned dependency and run Swift regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C Dependencies/minimuxer rev-parse HEAD)" = "$(git ls-tree HEAD Dependencies/minimuxer | awk '{print $3}')"
+          xcodebuild -version
+          Dependencies/minimuxer/scripts/test-remote-endpoint.sh
+
+      - name: Install build tools
+        run: brew install ldid xcbeautify
+
+      - name: Build SideStore using upstream packaging
+        run: python3 scripts/ci/workflow.py build
+
+      - name: Verify packaged IPA and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import plistlib, zipfile, re
+          from pathlib import Path
+          config = Path("Build.xcconfig").read_text()
+          expected_version = re.search(r"^MARKETING_VERSION = (.+)$", config, re.M)[1].strip()
+          expected_build = re.search(r"^CURRENT_PROJECT_VERSION = (.+)$", config, re.M)[1].strip()
+          with zipfile.ZipFile("SideStore.ipa") as z:
+              assert z.testzip() is None, "corrupt IPA"
+              roots = [n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+              assert len(roots) == 1, roots
+              info = plistlib.loads(z.read(roots[0]))
+              assert info["CFBundleShortVersionString"] == expected_version, info["CFBundleShortVersionString"]
+              assert int(info["CFBundleVersion"]) == int(expected_build), info["CFBundleVersion"]
+              assert info["CFBundleIdentifier"] == "com.SideStore.SideStore", info["CFBundleIdentifier"]
+              executable = roots[0].removesuffix("Info.plist") + info["CFBundleExecutable"]
+              assert z.getinfo(executable).file_size > 0
+              print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
+          PY
+          shasum -a 256 SideStore.ipa
+
+      - name: Upload verified SideStore IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-remote-endpoint
+          path: SideStore.ipa
+          if-no-files-found: error

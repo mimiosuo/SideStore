@@ -35,3 +35,34 @@ Use deterministic mocked probe and operation outcomes before device testing.
 - Build the fork with the intended pinned dependency; validate standalone SideStore and the integrated LiveContainer distribution on a real device.
 
 Status: repositories and development branches prepared. Implementation, native compilation, regression execution, and iPhone acceptance remain outstanding.
+
+## Implementation and build handoff
+
+The implementation pins the forked minimuxer dependency at
+`6daf35f9f9052937c84cce4fef98402e9a3a59fc`. Explicit endpoint configuration
+survives negative advisory probes. The remote probe policy uses a 1500 ms
+default, a bounded 250–5000 ms range, and one confirmation attempt. Discovery
+is candidate-only; a validated candidate cannot replace the port while a
+native operation is active. Native operations are serialized with a
+configuration snapshot; gateway handle invalidation happens on the native
+queue, rather than in a monitor callback. Staging and installation compare
+the endpoint/pairing session identity. Installation and upload calls are
+not replayed on ambiguous failures.
+
+Caller deadlines for AFC staging and installation are 600 s and 300 s
+respectively. These deadlines do not cancel opaque native calls: a running
+call that exceeds its deadline quarantines the gateway until it returns, then
+releases native resources on the owning queue. An unknown install outcome
+must be checked on the device before another attempt. The earlier confirmed
+upstream 250 ms default is replaced, but a user's explicit override remains.
+
+Standalone regression source tests cover probe failure/recovery, explicit
+endpoint removal, snapshots during a simulated native call, rejection of
+port changes during active operations, deadline reporting, quarantine and
+recovery. A dispatch-only GitHub Actions workflow runs the Swift harness
+before building and verifying the standalone IPA. The build remains
+SideStore 0.7.0, build 0701, without changing its app identity. Source checks
+are not a substitute for the native build or real iPhone installation tests.
+Integrated LiveContainer packaging and on-device acceptance remain separate
+validation steps. The build workflow is for admission through KS5 Dev Broker,
+not direct dispatch.

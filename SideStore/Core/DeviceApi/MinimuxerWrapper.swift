@@ -73,7 +73,6 @@ private func resolveDiscoveredRemotePairingPort() async -> UInt16? {
         }
     ) {
         debugLog("[SideStore] Discovered RemotePairing port via Bonjour: \(resolved.port)")
-        UserDefaults.standard.lastDiscoveredRemotePairingPort = Int(resolved.port)
         return resolved.port
     }
     return nil
@@ -125,7 +124,7 @@ private func isRetriableRemotePairingError(_ error: Error) -> Bool {
             return false
         }
     }
-    return true
+    return false
 }
 
 private func withRemotePairingRetry<T>(_ operation: () async throws -> T) async throws -> T {
@@ -139,10 +138,15 @@ private func withRemotePairingRetry<T>(_ operation: () async throws -> T) async 
             throw error
         }
 
-        if let newPort = await resolveDiscoveredRemotePairingPortThrottled(), newPort != remotePairingPortCache {
-            debugLog("[SideStore] Operation failed with retriable error (\(error)), updating RemotePairing port from \(remotePairingPortCache) -> \(newPort) and retrying...")
-            remotePairingPortCache = newPort
-            minimuxer.set(MinimuxerParams(remotePairingPort: newPort))
+        let gateway = minimuxer.gateway
+        let currentPort = gateway.getPort(for: .rppairing)
+        guard !gateway.hasActiveOperation else { throw error }
+        await minimuxer.network.refreshEndpoint()
+        // The resolver is candidate-only and the manager commits a candidate
+        // only after a successful probe. Never replay for an unknown error.
+        if gateway === minimuxer.gateway,
+           gateway.getPort(for: .rppairing) != currentPort,
+           !gateway.hasActiveOperation {
             return try await operation()
         }
         throw error
@@ -179,9 +183,7 @@ func bindConnectionConfig() async {
             }
             switch failed.protocolType {
                 case .rppairing:
-                    if let discovered = await resolveDiscoveredRemotePairingPort() {
-                        remotePairingPortCache = discovered
-                        minimuxer.set(MinimuxerParams(remotePairingPort: discovered))
+                    if let discovered = await resolveDiscoveredRemotePairingPortThrottled() {
                         return ServicePort(protocolType: .rppairing, port: discovered)
                     }
                     return failed
@@ -190,6 +192,11 @@ func bindConnectionConfig() async {
                 case .unknown:
                     return failed
             }
+        },
+        didApplyServicePort: { applied in
+            guard applied.protocolType == .rppairing else { return }
+            remotePairingPortCache = applied.port
+            UserDefaults.standard.lastDiscoveredRemotePairingPort = Int(applied.port)
         }
     )
     await minimuxer.core.bindConnectionConfig(configBinding)
@@ -309,15 +316,30 @@ func removeApp(_ bundleId: String) async throws {
     #endif
 }
 
+// A staged upload belongs to one authenticated gateway and endpoint identity.
+struct StagedDeviceSession: Equatable {
+    let gateway: ObjectIdentifier
+    let revision: UInt64
+}
+
+func currentStagedDeviceSession() -> StagedDeviceSession {
+    let gateway = minimuxer.gateway
+    return StagedDeviceSession(gateway: ObjectIdentifier(gateway), revision: gateway.deviceSessionRevision)
+}
+
+func verifyStagedDeviceSession(_ expected: StagedDeviceSession?) throws {
+    guard let expected, expected == currentStagedDeviceSession() else {
+        throw OperationError.invalidParameters("Device or pairing configuration changed after staging. Start a new installation instead of installing the old staged package.")
+    }
+}
+
 func sendIpaAfc(_ bundleId: String, _ rawBytes: Data) async throws {
     defer { debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) completed") }
     #if targetEnvironment(simulator)
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) is no-op on simulator")
     #else
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
-    }
+    try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
     #endif
 }
 
@@ -327,9 +349,7 @@ func sendAppBundleAfc(_ bundleId: String, at appURL: URL) async throws {
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) is no-op on simulator")
     #else
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
-    }
+    try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
     #endif
 }
 
@@ -339,9 +359,8 @@ func installIPA(_ bundleId: String) async throws {
     debugLog("[SideStore] installIPA(bundleId) is no-op on simulator")
     #else
     debugLog("[SideStore] installIPA(bundleId) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.installIpa(bundleId: bundleId)
-    }
+    // Never replay an install request after an ambiguous transport failure.
+    try await minimuxer.core.installIpa(bundleId: bundleId)
     #endif
 }
 
@@ -351,9 +370,8 @@ func installAppBundle(_ bundleId: String, appName: String) async throws {
     debugLog("[SideStore] installAppBundle(bundleId, appName) is no-op on simulator")
     #else
     debugLog("[SideStore] installAppBundle(bundleId, appName) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
-    }
+    // Never replay an install request after an ambiguous transport failure.
+    try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
     #endif
 }
 
