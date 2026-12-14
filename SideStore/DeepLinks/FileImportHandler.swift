@@ -84,20 +84,40 @@ public final class FileImportHandler {
 
     private func handlePairingFileImport(fileURL: URL) -> Bool {
         do {
-            try PairingFileManager.shared.importPairingFile(from: fileURL)
-            debugLog("[FileImportHandler] Successfully saved imported pairing file")
-            if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Pairing File Imported Successfully!", comment: ""), detailText: nil)
-                toast.show(in: topVC)
+            let manager = PairingFileManager.shared
+            let content = try manager.readPairingContent(from: fileURL)
+            do {
+                try manager.importPairingContent(content)
+                showPairingImportResult(success: true)
+            } catch PairingError.ambiguous(_) {
+                guard let topVC = UIApplication.shared.topViewController() else { return false }
+                let alert = UIAlertController(title: "Choose Pairing Protocol", message: "This file supports both protocols.", preferredStyle: .alert)
+                for mode in [PairingProtocol.rppairing, .lockdown] {
+                    alert.addAction(UIAlertAction(title: mode == .rppairing ? "Remote Pairing (rppairing)" : "Lockdown", style: .default) { [weak self] _ in
+                        do {
+                            let saved = try manager.importPairingContent(content, preferred: mode)
+                            manager.preferredProtocol = saved.mode
+                            manager.persistedActiveProtocol = saved.mode
+                            self?.showPairingImportResult(success: true)
+                        } catch {
+                            self?.showPairingImportResult(success: false)
+                        }
+                    })
+                }
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                topVC.present(alert, animated: true)
             }
             return true
         } catch {
-            debugLog("[FileImportHandler] Failed to save imported pairing file: \(error)")
-            if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Failed to save Pairing File", comment: ""), detailText: nil)
-                toast.show(in: topVC)
-            }
+            showPairingImportResult(success: false)
             return false
+        }
+    }
+
+    private func showPairingImportResult(success: Bool) {
+        if let topVC = UIApplication.shared.topViewController() {
+            let message = success ? "Pairing File Imported Successfully!" : "Failed to save Pairing File"
+            ToastView(text: NSLocalizedString(message, comment: ""), detailText: nil).show(in: topVC)
         }
     }
 }

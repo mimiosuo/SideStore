@@ -143,13 +143,15 @@ final class PairingViewController: NSObject {
         )
     }
     @MainActor
-    private func finalizeImport(from url: URL) {
+    private func finalizeImport(content: String, mode: PairingProtocol) {
         do {
-            debugLog("[PairingFile] User picked pairing file from: \(url.path)")
-            try PairingFileManager.shared.importPairingFile(from: url)
-            self.completion?(url)
+            let manager = PairingFileManager.shared
+            let saved = try manager.importPairingContent(content, preferred: mode)
+            manager.preferredProtocol = saved.mode
+            manager.persistedActiveProtocol = saved.mode
+            self.completion?(manager.pairingFileURL(for: saved.mode))
         } catch {
-            debugLog("[PairingFile] Error importing pairing file: \(error)")
+            debugLog("[PairingFile] Error importing pairing file: \(error.localizedDescription)")
             self.completion?(nil)
         }
     }
@@ -159,35 +161,41 @@ final class PairingViewController: NSObject {
 extension PairingViewController: UIDocumentPickerDelegate {
     @MainActor
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else {
-            self.completion?(nil)
-            controller.dismiss(animated: true, completion: nil)
+        guard let url = urls.first, let presenting = controller.presentingViewController else {
+            controller.dismiss(animated: true) { self.completion?(nil) }
             return
         }
-
-        let presentingVC = controller.presentingViewController
-
-        guard let (content, parsed) = try? PairingFileManager.shared.inspectPairingFile(from: url) else {
-            finalizeImport(from: url)
-            controller.dismiss(animated: true, completion: nil)
-            return
-        }
-
-        controller.dismiss(animated: true) { [weak self] in
-            guard let self = self else { return }
-            guard let presenting = presentingVC else {
-                self.finalizeImport(from: url)
-                return
-            }
-
-            Task { @MainActor in
-                if await self.handlePotentialProtocolMismatch(on: presenting, pairingContent: content) {
-                    self.finalizeImport(from: url)
-                } else if PairingFileManager.shared.preferredProtocol == parsed.mode || PairingFileManager.shared.preferredProtocol == nil {
-                    self.finalizeImport(from: url)
-                } else {
-                    self.presentPairingFileAlert(on: presenting, isRetry: true, completion: self.completion)
+        let manager = PairingFileManager.shared
+        do {
+            let content = try manager.readPairingContent(from: url)
+            do {
+                let parsed = try manager.resolveImport(content: content)
+                controller.dismiss(animated: true) {
+                    if let preferred = manager.preferredProtocol, preferred != parsed.mode {
+                        self.presentProtocolMismatchAlert(on: presenting, savedPreference: preferred, providedProtocol: parsed.mode,
+                            onSwitch: { self.finalizeImport(content: content, mode: parsed.mode) },
+                            onChooseOther: { self.presentPairingFileAlert(on: presenting, isRetry: true, completion: self.completion) },
+                            onCancel: { self.completion?(nil) })
+                    } else {
+                        self.finalizeImport(content: content, mode: parsed.mode)
+                    }
                 }
+            } catch PairingError.ambiguous(_) {
+                controller.dismiss(animated: true) {
+                    let alert = UIAlertController(title: "Choose Pairing Protocol", message: "This file supports both protocols.", preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "Remote Pairing (rppairing)", style: .default) { _ in
+                        self.finalizeImport(content: content, mode: .rppairing)
+                    })
+                    alert.addAction(UIAlertAction(title: "Lockdown", style: .default) { _ in
+                        self.finalizeImport(content: content, mode: .lockdown)
+                    })
+                    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in self.completion?(nil) })
+                    presenting.present(alert, animated: true)
+                }
+            }
+        } catch {
+            controller.dismiss(animated: true) {
+                self.completion?(nil)
             }
         }
     }
@@ -214,7 +222,7 @@ extension PairingViewController {
         ) { [weak self] tempURL in
             guard let self = self else { return }
             guard let tempURL = tempURL,
-                  let (pairingString, _) = try? PairingFileManager.shared.inspectPairingFile(from: tempURL) else {
+                  let (pairingString, parsed) = try? PairingFileManager.shared.inspectPairingFile(from: tempURL) else {
                 if let completion = self.completion {
                     completion(nil)
                 } else {
@@ -224,19 +232,22 @@ extension PairingViewController {
             }
 
             do {
-                try PairingFileManager.shared.savePairingFile(contents: pairingString)
-                let activeURL = PairingFileManager.shared.pairingFileURL(for: PairingFileManager.shared.activeProtocol)
+                let manager = PairingFileManager.shared
+                let saved = try manager.importPairingContent(pairingString, preferred: parsed.mode)
+                manager.preferredProtocol = saved.mode
+                manager.persistedActiveProtocol = saved.mode
+                let activeURL = manager.pairingFileURL(for: saved.mode)
                 if let completion = self.completion {
                     completion(activeURL)
                 } else {
                     Task { @MainActor in
                         do {
-                            try await AppBootManager.shared.startMinimuxer(pairingFile: pairingString)
+                            try await AppBootManager.shared.startMinimuxer(pairingFile: parsed.rawContent)
                         } catch {
                             debugLog("[PairingFile] startMinimuxer failed: \(error)")
                             if await self.handlePotentialProtocolMismatch(on: vc, pairingContent: pairingString) {
                                 do {
-                                    try await AppBootManager.shared.startMinimuxer(pairingFile: pairingString)
+                                    try await AppBootManager.shared.startMinimuxer(pairingFile: parsed.rawContent)
                                 } catch {
                                     debugLog("[PairingFile] startMinimuxer retry after protocol switch failed: \(error)")
                                 }

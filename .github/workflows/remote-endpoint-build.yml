@@ -34,6 +34,7 @@ jobs:
           test "$(git -C Dependencies/minimuxer rev-parse HEAD)" = "$(git ls-tree HEAD Dependencies/minimuxer | awk '{print $3}')"
           xcodebuild -version
           Dependencies/minimuxer/scripts/test-remote-endpoint.sh
+          scripts/test-pairing-import.sh
 
       - name: Install build tools
         run: brew install ldid xcbeautify

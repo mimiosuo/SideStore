@@ -147,35 +147,67 @@ final class PairingFileManager: NSObject {
     func savePairingFile(contents: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
         let parsed = try parse(content: contents, preferred: preferred)
         let destinationURL = pairingFileURL(for: parsed.mode)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
-            try? fm.removeItem(at: destinationURL)
-        }
-        try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
+        // Save the parser's protocol-specific representation, not the ambiguous input.
+        // Atomic replacement retains the previous file if the write fails.
+        try parsed.rawContent.write(to: destinationURL, atomically: true, encoding: .utf8)
         debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
         UserDefaults.standard.isPairingReset = false
         return parsed
     }
 
-    func inspectPairingFile(from url: URL) throws -> (content: String, file: any PairingFile) {
+    func readPairingContent(from url: URL) throws -> String {
         let isSecured = url.startAccessingSecurityScopedResource()
-        defer {
-            if isSecured {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
+        defer { if isSecured { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
-        guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
+        // Accept XML and binary property lists without altering the source file.
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        let xml = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        guard let content = String(data: xml, encoding: .utf8) else {
+            throw PairingError.unreadable("UTF-8 encoding failed")
         }
-        let parsed = try parse(content: content, preferred: nil)
-        return (content, parsed)
+        return content
     }
 
-    func importPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws {
-        let (content, _) = try inspectPairingFile(from: url)
-        let parsed = try savePairingFile(contents: content, preferred: preferred)
-        persistedActiveProtocol = parsed.mode
+    // Resolve a mixed file using the explicit choice first, then the saved
+    // preference. Single-protocol files still identify themselves.
+    nonisolated func resolveImport(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
+        if let preferred {
+            return try parse(content: content, preferred: preferred)
+        }
+        do {
+            return try parse(content: content)
+        } catch PairingError.ambiguous(let reason) {
+            guard let preference = preferredProtocol, preference != .unknown else {
+                throw PairingError.ambiguous(reason)
+            }
+            return try parse(content: content, preferred: preference)
+        }
+    }
+
+    func inspectPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws -> (content: String, file: any PairingFile) {
+        let content = try readPairingContent(from: url)
+        return (content, try resolveImport(content: content, preferred: preferred))
+    }
+
+    @discardableResult
+    func importPairingContent(_ content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
+        let parsed = try resolveImport(content: content, preferred: preferred)
+        let saved = try savePairingFile(contents: parsed.rawContent, preferred: parsed.mode)
+        // Importing the other protocol must not change an existing preferred
+        // working configuration. The user can explicitly activate it later.
+        if let preference = preferredProtocol, preference != .unknown,
+           preference != saved.mode, hasPairingFile(for: preference) {
+            // Keep the existing working preference when adding a second file.
+        } else {
+            preferredProtocol = saved.mode
+            persistedActiveProtocol = saved.mode
+        }
+        return saved
+    }
+
+    @discardableResult
+    func importPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws -> any PairingFile {
+        try importPairingContent(readPairingContent(from: url), preferred: preferred)
     }
 
     func deletePairingFile(for mode: PairingProtocol) {
