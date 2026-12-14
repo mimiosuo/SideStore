@@ -185,6 +185,7 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
         }
         
         // Phase 2: App installation
+        try verifyStagedDeviceSession(context.stagedDeviceSession)
         if UserDefaults.standard.preferResignedIPA {
             try await installIPA(bundleID)
         } else {

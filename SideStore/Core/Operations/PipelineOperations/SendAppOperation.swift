@@ -33,6 +33,7 @@ final class SendAppOperation: BasePipelineOperation<InstallAppOperationContext, 
 
         do {
             await CellularRefreshManager.shared.turnOffDataIfNeeded()
+            let stagedSession = currentStagedDeviceSession()
             
             if UserDefaults.standard.preferResignedIPA, let ipaURL = self.context.ipaURL {
                 debugLog("[SendAppOperation] Sending IPA at \(ipaURL.path) via AFC...")
@@ -42,6 +43,8 @@ final class SendAppOperation: BasePipelineOperation<InstallAppOperationContext, 
                 debugLog("[SendAppOperation] Sending App Bundle at \(appURL.path) via AFC...")
                 try await sendAppBundleAfc(bundleIdentifier, at: appURL)
             }
+            try verifyStagedDeviceSession(stagedSession)
+            self.context.stagedDeviceSession = stagedSession
             self.setProgress(100)
         } catch {
             await CellularRefreshManager.shared.turnOnDataIfNeeded()
